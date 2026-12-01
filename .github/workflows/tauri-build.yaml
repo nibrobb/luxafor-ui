@@ -10,25 +10,21 @@ on:
         description: "Create a draft release and don't update debian repo"
 
 jobs:
-  Release-GitHub:
+  # Ubuntu is built in its own job so Release-DEB can start as soon as it is
+  # done, without waiting for the other platforms.
+  Release-GitHub-Ubuntu:
     permissions:
       contents: write
     strategy:
-      fail-fast: false
       matrix:
         include:
           - platform: ubuntu-latest
             rust_target: x86_64-unknown-linux-gnu
-          - platform: windows-latest
-            rust_target: x86_64-pc-windows-msvc
-          - platform: macos-26
-            rust_target: aarch64-apple-darwin
-          - platform: macos-26-intel
-            rust_target: x86_64-apple-darwin
     outputs:
       app_version: ${{ steps.tauri-build.outputs.appVersion }}
     runs-on: ${{ matrix.platform }}
-    steps:
+    # Steps are shared with Release-GitHub via this YAML anchor
+    steps: &tauri-build-steps
       - uses: actions/checkout@v7
 
       - name: Setup Node.js
@@ -79,15 +75,32 @@ jobs:
           releaseAssetNamePattern: "[name]-[version]-${{ matrix.rust_target }}[ext]"
           args: "--target ${{ matrix.rust_target }}"
 
-  call-Release-DEB:
-    name: Release DEB
-    if: ${{ ! fromJSON(inputs.draft) }}
+  Release-GitHub:
     permissions:
       contents: write
-    needs: [ "Release-GitHub" ]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+          - platform: macos-26
+            rust_target: aarch64-apple-darwin
+          - platform: macos-26-intel
+            rust_target: x86_64-apple-darwin
+    runs-on: ${{ matrix.platform }}
+    steps: *tauri-build-steps
+
+  call-Release-DEB:
+    name: Release DEB
+    # Runs only if Release-GitHub-Ubuntu succeeded (default success() check)
+    if: ${{ !fromJSON(inputs.draft) }}
+    permissions:
+      contents: write
+    needs: [ "Release-GitHub-Ubuntu" ]
     uses: ./.github/workflows/release-deb.yaml
     with:
-      tag: v${{ needs.Release-GitHub.outputs.app_version }}
+      tag: v${{ needs.Release-GitHub-Ubuntu.outputs.app_version }}
     secrets:
       GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
       GPG_SIGNING_EMAIL: ${{ secrets.GPG_SIGNING_EMAIL }}
