@@ -26,7 +26,7 @@ const MENU_QUIT: &str = "quit";
 // TODO: Implement this
 // fn profile_to_color(profile: &SlackUserProfile) -> SolidColor { ... }
 
-#[cfg_attr(feature = "tracing", tracing::instrument(skip(app)))]
+#[cfg_attr(feature = "tracing", tracing::instrument(skip(app), err))]
 #[tauri::command]
 async fn set_light_color(app: AppHandle, color: &str) -> Result<(), String> {
     // `None` means "off".
@@ -39,15 +39,33 @@ async fn set_light_color(app: AppHandle, color: &str) -> Result<(), String> {
     let device = discovery.device().map_err(|e| e.to_string())?;
     debug!("Found device: {}", device.id());
 
-    match &color {
+    let written = match &color {
         None => device.turn_off(),
         Some(color) => device.set_solid_color(color.clone()),
-    }
-    .map_err(|e| e.to_string())?;
+    };
+    ignore_padded_write(written).map_err(|e| e.to_string())?;
 
     slack::sync_color(&app, color.as_ref())
         .await
         .map_err(|e| format!("Light was set, but Slack sync failed: {e}"))
+}
+
+/// Works around a bug in the [`luxafor` crate](https://crates.io/crates/luxafor)
+/// (v0.3.0), which reports successful writes as failed on Windows.
+///
+/// Windows pads every HID write to the device's full report length, so more bytes
+/// are written than the `luxafor` crate passed in. The `luxafor` crate returns that
+/// mismatch as [`luxafor::error::Error::InvalidRequest`] even though the light
+/// changed. It returns the same error for a write that really failed, so on Windows
+/// the two can't be told apart; a missing device is still caught earlier, when it
+/// is opened.
+fn ignore_padded_write(
+    result: Result<(), luxafor::error::Error>,
+) -> Result<(), luxafor::error::Error> {
+    match result {
+        Err(luxafor::error::Error::InvalidRequest) if cfg!(windows) => Ok(()),
+        other => other,
+    }
 }
 
 /// # Errors
