@@ -73,17 +73,17 @@ pub(crate) async fn slack_set_profile(
         }
         #[cfg(feature = "tracing")]
         debug!("Valid user token detected, dispatching Slack status update");
-        if let Err(e) =
-            tauri::async_runtime::spawn(
-                async move { status_set(profile.clone(), token.clone()).await },
-            )
-            .await
-        {
-            Err(e.to_string())
-        } else {
-            #[cfg(feature = "tracing")]
-            debug!("Slack status update task completed successfully");
-            Ok(())
+        let task = tauri::async_runtime::spawn(async move {
+            status_set(profile, token).await.map_err(|e| e.to_string())
+        });
+        match task.await {
+            Ok(Ok(())) => {
+                #[cfg(feature = "tracing")]
+                debug!("Slack status update task completed successfully");
+                Ok(())
+            }
+            Ok(Err(e)) => Err(e),
+            Err(e) => Err(e.to_string()),
         }
     } else {
         #[cfg(feature = "tracing")]
@@ -282,18 +282,29 @@ impl SlackSettings {
         let _ = app.emit("slack_warning", message);
     }
 
-    pub(crate) fn profile_for_color(&self, color: &luxafor::SolidColor) -> SlackUserProfile {
-        let key = color.to_string();
-        let profile = self.slack_status_map.get(&key).cloned().unwrap_or_default();
+    /// The Slack profile mapped to `color`, or `None` if the color has no mapping.
+    pub(crate) fn profile_for_color(
+        &self,
+        color: &luxafor::SolidColor,
+    ) -> Option<SlackUserProfile> {
+        let entry = self.slack_status_map.get(&color.to_string())?;
+        Some(Self::status_profile(
+            entry.status.as_deref(),
+            entry.emoji.as_deref(),
+        ))
+    }
 
-        let mut slack_profile = SlackUserProfile::new();
-        if let Some(status) = profile.status.filter(|value| !value.trim().is_empty()) {
-            slack_profile = slack_profile.with_status_text(status);
-        }
-        if let Some(emoji) = profile.emoji.filter(|value| !value.trim().is_empty()) {
-            slack_profile = slack_profile.with_status_emoji(SlackEmoji(emoji));
-        }
-        slack_profile
+    /// A Slack profile that clears both the status text and the status emoji.
+    pub(crate) fn cleared_profile() -> SlackUserProfile {
+        Self::status_profile(None, None)
+    }
+
+    /// Both fields are always sent: Slack keeps any field that is left out, so an
+    /// empty string is what clears a previous text or emoji.
+    fn status_profile(status: Option<&str>, emoji: Option<&str>) -> SlackUserProfile {
+        SlackUserProfile::new()
+            .with_status_text(status.unwrap_or_default().trim().to_string())
+            .with_status_emoji(SlackEmoji(emoji.unwrap_or_default().trim().to_string()))
     }
 }
 
@@ -303,6 +314,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::cell::{Cell, RefCell};
+    use std::str::FromStr;
 
     #[test]
     fn deserializes_dummy_settings() {
@@ -353,6 +365,36 @@ mod tests {
                 .status
                 .is_none()
         );
+    }
+
+    #[test]
+    fn mapped_color_always_sends_both_status_fields() {
+        let settings = SlackSettings::defaults();
+        let green = luxafor::SolidColor::from_str("green").unwrap();
+
+        let profile = settings.profile_for_color(&green).unwrap();
+
+        assert_eq!(profile.status_text.as_deref(), Some("Available"));
+        assert_eq!(profile.status_emoji, Some(SlackEmoji(String::new())));
+    }
+
+    #[test]
+    fn unmapped_color_has_no_profile() {
+        let settings = SlackSettings {
+            slack_status_map: HashMap::new(),
+            ..SlackSettings::defaults()
+        };
+        let red = luxafor::SolidColor::from_str("red").unwrap();
+
+        assert!(settings.profile_for_color(&red).is_none());
+    }
+
+    #[test]
+    fn cleared_profile_empties_both_status_fields() {
+        let profile = SlackSettings::cleared_profile();
+
+        assert_eq!(profile.status_text.as_deref(), Some(""));
+        assert_eq!(profile.status_emoji, Some(SlackEmoji(String::new())));
     }
 
     #[test]
@@ -425,11 +467,6 @@ fn resolve_store_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
         .app_config_dir()
         .map_err(|e| e.to_string())
         .map(|path| path.join(SETTINGS_FILENAME))
-}
-
-/// Retrieves the `SlackApiTokens` from the store.
-pub(crate) fn retrieve_tokens(app: &AppHandle) -> Result<SlackApiTokens, String> {
-    SlackSettings::load(app).map(|settings| settings.slack_tokens)
 }
 
 /// Stores the `SlackApiTokens` in the store (resolved settings.json).
