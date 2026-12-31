@@ -21,7 +21,7 @@ pkg-fmt = "zip"
 
 [features]
 default = []
-slack_sync = ["dep:slack-morphism", "dep:tauri-plugin-opener", "tokio/time"]
+slack_sync = ["dep:slack-morphism", "dep:tauri-plugin-opener", "tokio/sync", "tokio/time"]
 tracing = ["dep:tracing", "dep:tracing-subscriber"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

@@ -1,15 +1,61 @@
 use crate::SETTINGS_FILENAME;
+use crate::notice::Notice;
 use serde::{Deserialize, Serialize};
+use slack_morphism::errors::SlackClientError;
 use slack_morphism::prelude::*;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_store::StoreExt;
 
 #[cfg(feature = "tracing")]
 use tracing::{debug, error, instrument};
 
 pub(crate) const SLACK_OAUTH_URL: &str = env!("SLACK_OAUTH_URL");
+
+pub(crate) const NOT_CONNECTED: &str =
+    "Slack isn't connected. Choose Add to Slack in the tray menu.";
+const SIGN_IN_EXPIRED: &str =
+    "Slack sign-in no longer works. Choose Add to Slack in the tray menu.";
+const UPDATE_FAILED: &str = "Couldn't update your Slack status.";
+
+/// Used when Slack rate-limits us without saying for how long.
+const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// Slack must not be called again before this time.
+static RATE_LIMITED_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn rate_limit_notice(wait: Duration) -> Notice {
+    // Round up, so waiting the stated time is always enough.
+    let seconds = wait.as_millis().div_ceil(1000);
+    Notice::warning(format!(
+        "Slack is limiting status updates. Try again in {seconds} s."
+    ))
+}
+
+/// What to tell the user about a failed Slack call.
+fn notice_for(error: &SlackClientError) -> Notice {
+    let message = match error {
+        SlackClientError::RateLimitError(e) => {
+            return rate_limit_notice(e.retry_after.unwrap_or(DEFAULT_RETRY_AFTER));
+        }
+        SlackClientError::ApiError(e) => match e.code.as_str() {
+            "invalid_auth" | "not_authed" | "token_revoked" | "token_expired"
+            | "account_inactive" | "missing_scope" => SIGN_IN_EXPIRED,
+            "profile_status_set_failed_not_valid_emoji" => {
+                "Slack doesn't have the emoji set for this color. Change it in settings.json."
+            }
+            _ => UPDATE_FAILED,
+        },
+        SlackClientError::HttpProtocolError(_) | SlackClientError::SystemError(_) => {
+            return Notice::warning("Couldn't reach Slack. Check your internet connection.");
+        }
+        _ => UPDATE_FAILED,
+    };
+    Notice::error(message)
+}
 
 #[cfg_attr(feature = "tracing", instrument(skip_all))]
 pub(crate) async fn status_set(
@@ -58,37 +104,56 @@ fn validate_user_token(token: &SlackApiTokenValue) -> bool {
 pub(crate) async fn slack_set_profile(
     profile: SlackUserProfile,
     tokens: SlackApiTokens,
-) -> Result<(), String> {
+) -> Result<(), Notice> {
     #[cfg(feature = "tracing")]
     debug!(
         "Attempting Slack profile update: status_text={:?}, status_emoji={:?}",
         profile.status_text, profile.status_emoji
     );
 
+    let limited_until = *RATE_LIMITED_UNTIL
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(wait) = limited_until.and_then(|t| t.checked_duration_since(Instant::now())) {
+        return Err(rate_limit_notice(wait));
+    }
+
     if let Some(token) = tokens.user_token {
         if !validate_user_token(&token) {
             #[cfg(feature = "tracing")]
-            error!("user_token is not a valid user token: {:?}", token);
-            return Err("user_token is not a valid user token".to_string());
+            error!("user_token is not a valid user token");
+            return Err(Notice::error(SIGN_IN_EXPIRED));
         }
         #[cfg(feature = "tracing")]
         debug!("Valid user token detected, dispatching Slack status update");
-        let task = tauri::async_runtime::spawn(async move {
-            status_set(profile, token).await.map_err(|e| e.to_string())
-        });
+        let task = tauri::async_runtime::spawn(async move { status_set(profile, token).await });
         match task.await {
             Ok(Ok(())) => {
                 #[cfg(feature = "tracing")]
                 debug!("Slack status update task completed successfully");
                 Ok(())
             }
-            Ok(Err(e)) => Err(e),
-            Err(e) => Err(e.to_string()),
+            Ok(Err(e)) => {
+                let Some(e) = e.downcast_ref::<SlackClientError>() else {
+                    return Err(Notice::error(UPDATE_FAILED));
+                };
+                if let SlackClientError::RateLimitError(limit) = e {
+                    let wait = limit.retry_after.unwrap_or(DEFAULT_RETRY_AFTER);
+                    *RATE_LIMITED_UNTIL
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + wait);
+                }
+                Err(notice_for(e))
+            }
+            Err(e) => {
+                crate::logging::error!("Slack status update task failed: {e}");
+                Err(Notice::error(UPDATE_FAILED))
+            }
         }
     } else {
         #[cfg(feature = "tracing")]
         tracing::warn!("user_token not found; skipping Slack status update");
-        Err("user_token not found".to_string())
+        Err(Notice::warning(NOT_CONNECTED))
     }
 }
 
@@ -270,16 +335,10 @@ impl SlackSettings {
         })
     }
 
-    pub(crate) fn warn_missing_tokens(app: &AppHandle) {
-        let message = "Slack is enabled, but no Slack tokens were found in settings.json. Use the Add to Slack action from the tray menu to install the companion Slack app and finish setup.".to_string();
-        eprintln!("Warning: {message}");
-        let _ = app.emit("slack_warning", message);
-    }
-
-    pub(crate) fn warn_missing_status_map(app: &AppHandle) {
-        let message = "Slack tokens were found, but no status mappings are configured in settings.json. Add entries under slack_status_map to enable Slack status updates.".to_string();
-        eprintln!("Warning: {message}");
-        let _ = app.emit("slack_warning", message);
+    pub(crate) fn warn_missing_tokens() {
+        eprintln!(
+            "Warning: Slack is enabled, but no Slack tokens were found in settings.json. Use the Add to Slack action from the tray menu to install the companion Slack app and finish setup."
+        );
     }
 
     /// The Slack profile mapped to `color`, or `None` if the color has no mapping.
@@ -313,6 +372,35 @@ impl SlackSettings {
 mod tests {
     use super::*;
     use serde_json::json;
+    use slack_morphism::errors::{SlackClientApiError, SlackRateLimitError};
+
+    #[test]
+    fn notices_leave_out_technical_details() {
+        let api_error = |code: &str| {
+            SlackClientError::ApiError(
+                SlackClientApiError::new(code.into()).with_http_response_body("raw body".into()),
+            )
+        };
+        assert_eq!(
+            notice_for(&api_error("token_revoked")),
+            Notice::error(SIGN_IN_EXPIRED)
+        );
+        assert_eq!(
+            notice_for(&api_error("something_else")),
+            Notice::error(UPDATE_FAILED)
+        );
+    }
+
+    #[test]
+    fn rate_limit_is_a_warning_with_the_wait_rounded_up() {
+        let error = SlackClientError::RateLimitError(
+            SlackRateLimitError::new().with_retry_after(Duration::from_millis(6_100)),
+        );
+        assert_eq!(
+            notice_for(&error),
+            Notice::warning("Slack is limiting status updates. Try again in 7 s.")
+        );
+    }
     use std::cell::{Cell, RefCell};
     use std::str::FromStr;
 

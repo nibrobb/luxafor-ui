@@ -8,8 +8,12 @@ use tauri::{
 };
 
 use logging::{debug, error, info};
+use notice::Notice;
 
+#[cfg(feature = "slack_sync")]
+mod debounce;
 mod logging;
+mod notice;
 #[cfg(feature = "slack_sync")]
 mod slack_api;
 
@@ -26,28 +30,39 @@ const MENU_QUIT: &str = "quit";
 // TODO: Implement this
 // fn profile_to_color(profile: &SlackUserProfile) -> SolidColor { ... }
 
+/// Sets the light, then syncs Slack. The UI shows any returned [`Notice`] to the
+/// user.
 #[cfg_attr(feature = "tracing", tracing::instrument(skip(app), err))]
 #[tauri::command]
-async fn set_light_color(app: AppHandle, color: &str) -> Result<(), String> {
+async fn set_light_color(app: AppHandle, color: &str) -> Result<(), Notice> {
     // `None` means "off".
     let color = match color.to_lowercase().as_str() {
         "off" => None,
-        other => Some(SolidColor::from_str(other).map_err(|_| String::from("Invalid color"))?),
+        other => Some(SolidColor::from_str(other).map_err(|_| Notice::error("Invalid color"))?),
     };
 
-    let discovery = USBDeviceDiscovery::new().map_err(|e| e.to_string())?;
-    let device = discovery.device().map_err(|e| e.to_string())?;
+    set_light(color.as_ref())?;
+    slack::sync_color(&app, color.as_ref()).await
+}
+
+/// Not async, so the device is closed again before the slower Slack sync starts.
+fn set_light(color: Option<&SolidColor>) -> Result<(), Notice> {
+    let device = USBDeviceDiscovery::new()
+        .and_then(|discovery| discovery.device())
+        .map_err(|e| {
+            error!("Could not open the flag: {e}");
+            Notice::error("No Luxafor flag found. Check that it's plugged in.")
+        })?;
     debug!("Found device: {}", device.id());
 
-    let written = match &color {
+    let written = match color {
         None => device.turn_off(),
         Some(color) => device.set_solid_color(color.clone()),
     };
-    ignore_padded_write(written).map_err(|e| e.to_string())?;
-
-    slack::sync_color(&app, color.as_ref())
-        .await
-        .map_err(|e| format!("Light was set, but Slack sync failed: {e}"))
+    ignore_padded_write(written).map_err(|e| {
+        error!("Could not write to the flag: {e}");
+        Notice::error("Couldn't change the light. Try plugging the flag in again.")
+    })
 }
 
 /// Works around a bug in the [`luxafor` crate](https://crates.io/crates/luxafor)
@@ -204,22 +219,26 @@ fn show_main_window(app: &AppHandle) {
 #[cfg(feature = "slack_sync")]
 mod slack {
     use super::{App, AppHandle, Error, HashMap, Manager, MenuBuilder, SolidColor};
+    use crate::debounce::Debouncer;
     use crate::logging::{debug, error, info};
+    use crate::notice::Notice;
     use crate::slack_api::{self, SlackApiTokens, SlackSettings};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use tauri::{Builder, Wry};
+    use std::time::Duration;
+    use tauri::{Builder, Emitter, Wry};
     use tauri_plugin_deep_link::{DeepLinkExt, OpenUrlEvent};
 
     const MENU_ADD_TO_SLACK: &str = "add_to_slack";
 
-    static WARNED_MISSING_TOKENS: AtomicBool = AtomicBool::new(false);
+    /// Event carrying a [`Notice`] for the UI, for errors outside a command.
+    const NOTICE_EVENT: &str = "notice";
 
-    /// Warns about missing Slack tokens at most once per app session.
-    fn warn_missing_tokens_once(app: &AppHandle) {
-        if !WARNED_MISSING_TOKENS.swap(true, Ordering::Relaxed) {
-            SlackSettings::warn_missing_tokens(app);
-        }
-    }
+    /// How long the user must stop changing colors before Slack is updated.
+    /// Slack allows only a few profile updates per minute.
+    const SYNC_DELAY: Duration = Duration::from_secs(1);
+
+    static SYNC: Debouncer = Debouncer::new();
+    static TOLD_NOT_CONNECTED: AtomicBool = AtomicBool::new(false);
 
     pub(super) fn register_plugins(builder: Builder<Wry>) -> Builder<Wry> {
         builder
@@ -266,7 +285,7 @@ mod slack {
 
         let settings = SlackSettings::load(app.handle()).unwrap_or_default();
         if !settings.slack_tokens.has_any() {
-            warn_missing_tokens_once(app.handle());
+            SlackSettings::warn_missing_tokens();
         }
         Ok(())
     }
@@ -276,6 +295,7 @@ mod slack {
             Ok(tokens) => tokens,
             Err(e) => {
                 error!("{e}");
+                notify_sign_in_failed(app);
                 return;
             }
         };
@@ -286,6 +306,14 @@ mod slack {
         );
         if let Err(e) = slack_api::store_tokens(app, tokens) {
             error!("Could not store tokens: {e}");
+            notify_sign_in_failed(app);
+        }
+    }
+
+    fn notify_sign_in_failed(app: &AppHandle) {
+        let notice = Notice::error("Couldn't connect to Slack. Try Add to Slack again.");
+        if let Err(e) = app.emit(NOTICE_EVENT, notice) {
+            error!("Could not notify the user: {e}");
         }
     }
 
@@ -307,21 +335,32 @@ mod slack {
 
     /// Mirrors the light color to the user's Slack status. `None` (light off)
     /// clears the status; a color with no mapping leaves it unchanged.
+    ///
+    /// Debounced across all colors: only the last change in a burst is sent.
     pub(super) async fn sync_color(
         app: &AppHandle,
         color: Option<&SolidColor>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Notice> {
+        let Some(_guard) = SYNC.settle(SYNC.request(), SYNC_DELAY).await else {
+            debug!("Slack update skipped: a newer color was chosen");
+            return Ok(());
+        };
+
         let settings = SlackSettings::load(app).unwrap_or_default();
         if !settings.slack_tokens.has_any() {
-            warn_missing_tokens_once(app);
-            return Ok(());
+            // Slack is optional, so mention it only once per session.
+            if TOLD_NOT_CONNECTED.swap(true, Ordering::Relaxed) {
+                return Ok(());
+            }
+            return Err(Notice::warning(slack_api::NOT_CONNECTED));
         }
 
         let profile = match color {
             None => SlackSettings::cleared_profile(),
             Some(_) if settings.slack_status_map.is_empty() => {
-                SlackSettings::warn_missing_status_map(app);
-                return Err("Slack status map is empty".into());
+                return Err(Notice::error(
+                    "No Slack statuses are set up. Add some to settings.json.",
+                ));
             }
             Some(color) => {
                 let Some(profile) = settings.profile_for_color(color) else {
@@ -339,7 +378,7 @@ mod slack {
 #[cfg(not(feature = "slack_sync"))]
 #[allow(clippy::unnecessary_wraps, clippy::unused_async)]
 mod slack {
-    use super::{App, AppHandle, Error, HashMap, Manager, MenuBuilder, SolidColor};
+    use super::{App, AppHandle, Error, HashMap, Manager, MenuBuilder, Notice, SolidColor};
     use tauri::{Builder, Wry};
 
     pub(super) fn register_plugins(builder: Builder<Wry>) -> Builder<Wry> {
@@ -365,7 +404,7 @@ mod slack {
     pub(super) async fn sync_color(
         _app: &AppHandle,
         _color: Option<&SolidColor>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Notice> {
         Ok(())
     }
 }
