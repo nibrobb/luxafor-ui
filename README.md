@@ -27,6 +27,14 @@ cargo binstall luxafor-ui --git https://github.com/nibrobb/luxafor-ui
 ### Manual install
 Go to [Releases](https://github.com/nibrobb/luxafor-ui/releases), expand 'Assets', then choose the distribution that is right for your system. The `.tgz` files are gzipped pre-built binaries for GNU/Linux and Windows, build on GitHub Actions using `ubuntu-latest` and `windows-latest`.
 
+#### Verify the Windows installers (optional)
+Releases after v0.3.1 include a detached GPG signature (`.asc`) for each Windows installer. Download the installer, its `.asc` file and `luxafor-ui-archive-keyring.asc` from the release, then run
+```bash
+gpg --import luxafor-ui-archive-keyring.asc
+gpg --verify <installer>.asc <installer>
+```
+Look for "Good signature" and the fingerprint `B29C BAF4 3408 656B 1589  D3D1 FA3B 95B5 6D69 8443`. A warning that the key is not certified with a trusted signature is expected. Windows does not check these signatures, so it may still show "Unknown publisher".
+
 ## Slack integration
 Control your busylight directly from Slack!
 

@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
+PackageIdentifier: Nibrobb.Luxafor-ui
+PackageVersion: 0.3.1
+InstallModes:
+- interactive
+- silent
+- silentWithProgress
+UpgradeBehavior: install
+Protocols:
+- luxafor-ui
+ReleaseDate: 2026-12-01
+Installers:
+- Architecture: x64
+  InstallerType: nullsoft
+  Scope: user
+  InstallerUrl: https://github.com/nibrobb/luxafor-ui/releases/download/v0.3.1/Luxafor-ui-0.3.1-x86_64-pc-windows-msvc.exe
+  InstallerSha256: CE694D183EE5A1D3CEB5DC221E768B66074539308F704225128286EA69152C8F
+  ProductCode: Luxafor-ui
+  AppsAndFeaturesEntries:
+  - DisplayName: Luxafor-ui
+    Publisher: Luxafor-ui
+    ProductCode: Luxafor-ui
+- Architecture: x64
+  InstallerType: wix
+  Scope: machine
+  InstallerUrl: https://github.com/nibrobb/luxafor-ui/releases/download/v0.3.1/Luxafor-ui-0.3.1-x86_64-pc-windows-msvc.msi
+  InstallerSha256: E9DE65826F9CBE2C7A1E68E6F7F5F357FADD0FB0051B755EBBB2D00FBD46593F
+  InstallerSwitches:
+    InstallLocation: INSTALLDIR="<INSTALLPATH>"
+  ProductCode: '{5145303D-A50B-4ADC-9D3E-50FE29A52C39}'
+  AppsAndFeaturesEntries:
+  - DisplayName: Luxafor-ui
+    Publisher: Luxafor-ui
+    ProductCode: '{5145303D-A50B-4ADC-9D3E-50FE29A52C39}'
+    UpgradeCode: '{C7070318-D643-5F9C-8F5F-19F6E57D517A}'
+ManifestType: installer
+ManifestVersion: 1.28.0
