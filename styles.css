@@ -170,6 +170,40 @@ button[data-color="Off"] {
   --btn-text-hover: var(--dark-text-color);
 }
 
+/* Message at the bottom of the window; click it to dismiss */
+.snackbar-area {
+  position:       fixed;
+  inset:          auto 8px 8px;
+  pointer-events: none;
+}
+
+button.snackbar {
+  max-width:        none;
+  padding:          10px 12px;
+  border:           none;
+  color:            var(--snackbar-text);
+  background-color: var(--snackbar-bg);
+  box-shadow:       0 3px 8px rgba(0, 0, 0, 0.4);
+  font-size:        0.8em;
+  line-height:      1.4;
+  text-align:       left;
+  pointer-events:   auto;
+  animation:        snackbar-in 150ms ease-out;
+}
+
+button.snackbar.error {
+  --snackbar-bg:   #b3261e;
+  --snackbar-text: #ffffff;
+}
+
+button.snackbar.warning {
+  --snackbar-bg:   #ffd54f;
+  --snackbar-text: #1f1f1f;
+}
+
+@keyframes snackbar-in {
+  from { opacity: 0; transform: translateY(100%); }
+}
 
 @media (prefers-color-scheme: dark) {
   :root {
