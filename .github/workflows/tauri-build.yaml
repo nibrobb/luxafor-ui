@@ -75,6 +75,20 @@ jobs:
           releaseAssetNamePattern: "[name]-[version]-${{ matrix.rust_target }}[ext]"
           args: "--target ${{ matrix.rust_target }}"
 
+  # Windows is also its own job, so Sign-Windows doesn't depend on macOS.
+  Release-GitHub-Windows:
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        include:
+          - platform: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+    outputs:
+      app_version: ${{ steps.tauri-build.outputs.appVersion }}
+    runs-on: ${{ matrix.platform }}
+    steps: *tauri-build-steps
+
   Release-GitHub:
     permissions:
       contents: write
@@ -82,8 +96,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: windows-latest
-            rust_target: x86_64-pc-windows-msvc
           - platform: macos-26
             rust_target: aarch64-apple-darwin
           - platform: macos-26-intel
@@ -104,3 +116,47 @@ jobs:
     secrets:
       GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
       GPG_SIGNING_EMAIL: ${{ secrets.GPG_SIGNING_EMAIL }}
+
+  # Detached GPG signatures, for manual verification only. This is not
+  # Authenticode, so Windows itself does not look at these.
+  Sign-Windows:
+    name: Sign Windows installers (GPG)
+    permissions:
+      contents: write
+    needs: [ "Release-GitHub-Windows" ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure PGP key
+        shell: bash
+        run: |
+          base64 -di <<< "$GPG_SIGNING_KEY" | gpg --batch --import
+        env:
+          GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
+
+      - name: Sign and upload signatures
+        shell: bash
+        env:
+          GPG_SIGNING_EMAIL: ${{ secrets.GPG_SIGNING_EMAIL }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ needs.Release-GitHub-Windows.outputs.app_version }}
+        run: |
+          gh release download "$TAG"            \
+            --dir installers                    \
+            --repo nibrobb/luxafor-ui           \
+            --pattern '*-pc-windows-msvc.exe'   \
+            --pattern '*-pc-windows-msvc.msi'
+
+          # Verify against the public key users download, not the imported secret key
+          gpg --dearmor < debian/luxafor-ui-archive-keyring.asc > public.gpg
+
+          for file in installers/*.exe installers/*.msi; do
+            gpg --batch --yes --local-user "$GPG_SIGNING_EMAIL" --armor --detach-sign "$file"
+            gpgv --keyring ./public.gpg "$file.asc" "$file"
+          done
+
+          gh release upload "$TAG"                   \
+            installers/*.asc                         \
+            debian/luxafor-ui-archive-keyring.asc    \
+            --clobber --repo nibrobb/luxafor-ui
