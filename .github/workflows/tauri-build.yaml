@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
         required: true
-        description: "Create a draft release and don't update debian repo"
+        description: "Create a draft release and don't update debian repo or winget"
 
 jobs:
   # Ubuntu is built in its own job so Release-DEB can start as soon as it is
@@ -116,6 +116,18 @@ jobs:
     secrets:
       GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
       GPG_SIGNING_EMAIL: ${{ secrets.GPG_SIGNING_EMAIL }}
+
+  call-Release-Winget:
+    name: Release winget
+    # Drafts have no public download links
+    if: ${{ !inputs.draft }}
+    permissions: {}
+    needs: [ "Release-GitHub-Windows" ]
+    uses: ./.github/workflows/release-winget.yaml
+    with:
+      tag: v${{ needs.Release-GitHub-Windows.outputs.app_version }}
+    secrets:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
 
   # Detached GPG signatures, for manual verification only. This is not
   # Authenticode, so Windows itself does not look at these.
