@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+
+PackageIdentifier: Nibrobb.Luxafor-ui
+PackageVersion: 0.3.1
+PackageLocale: en-US
+Publisher: Nibrobb
+PublisherUrl: https://github.com/nibrobb
+PublisherSupportUrl: https://github.com/nibrobb/luxafor-ui/issues
+Author: Robin Kristiansen
+PackageName: Luxafor-ui
+PackageUrl: https://github.com/nibrobb/luxafor-ui
+License: MIT
+LicenseUrl: https://github.com/nibrobb/luxafor-ui/blob/tauri/LICENSE
+Copyright: Copyright (c) 2025 Robin Kristiansen
+ShortDescription: A simple GUI to control your Luxafor Flag
+Description: This application gives you a system tray icon to control the Luxafor Flag, as well as a neat graphical user interface with assorted colors to choose from.
+Tags:
+- busylight
+- gui
+- luxafor
+- luxafor-light
+- rust
+ReleaseNotesUrl: https://github.com/nibrobb/luxafor-ui/releases/tag/v0.3.1
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0
