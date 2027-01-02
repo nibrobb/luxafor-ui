@@ -1,0 +1,64 @@
+name: Release winget
+
+# Opens a pull request in microsoft/winget-pkgs with the manifest for a new version.
+# The package must already exist there, the first version is submitted by hand.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Git tag of a published release (must include the v prefix, e.g., v1.2.3)"
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      WINGET_TOKEN:
+        required: true
+
+permissions: {}
+
+jobs:
+  publish-winget:
+    # wingetcreate only runs on Windows
+    runs-on: windows-latest
+    steps:
+      - name: Update and submit manifest
+        shell: pwsh
+        env:
+          # Classic personal access token with the public_repo scope.
+          # wingetcreate reads this variable by itself.
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          $id = 'Nibrobb.Luxafor-ui'
+          $version = $env:TAG -replace '^v', ''
+          $release = "https://github.com/nibrobb/luxafor-ui/releases/download/$env:TAG"
+          $installer = "$release/Luxafor-ui-$version-x86_64-pc-windows-msvc"
+
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+
+          # Scopes must match the existing manifest: .exe is per user, .msi is per machine
+          ./wingetcreate.exe update $id `
+            --version $version `
+            --urls "$installer.exe|x64|user" "$installer.msi|x64|machine" `
+            --release-notes-url "https://github.com/nibrobb/luxafor-ui/releases/tag/$env:TAG" `
+            --release-date (Get-Date -Format 'yyyy-MM-dd') `
+            --out manifests
+
+          # Up to v0.3.1 the installers registered themselves with the publisher "Luxafor-ui".
+          # wingetcreate doesn't update that for the .exe, so do it here.
+          $manifest = Get-ChildItem manifests -Recurse -Filter "$id.installer.yaml"
+          (Get-Content $manifest -Raw) -replace '(?m)(\bPublisher: )Luxafor-ui(?=\r?$)', '${1}Nibrobb' |
+            Set-Content $manifest -NoNewline
+          Get-Content $manifest
+
+          ./wingetcreate.exe submit $manifest.DirectoryName `
+            --prtitle "New version: $id version $version" `
+            --no-open
